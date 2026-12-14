@@ -1,6 +1,6 @@
 busybox
-tar
 sed
+tar
 gawk
 cpio
 bash
@@ -23,7 +23,6 @@ flex
 fuse3
 git
 glib2
-glibc-locales
 gnupg
 groff
 hwdata
@@ -38,7 +37,6 @@ libburn
 libisoburn
 libpipeline
 libtool
-liburing
 libusb
 libxml2
 libxslt

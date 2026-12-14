@@ -145,8 +145,9 @@ sudo neonatox-bootstrap -c /etc/neonatox-bootstrap.conf -L /mnt core
   - **Modo host** (`HOST_NHOPKG=1`, `--host-nhopkg` o `NB_HOST_NHOPKG=1`):
     `nhopkg_build()` no hace nada (sin `git`/`meson`/`ninja` ni `DESTDIR`).
     `nhopkg_preflight_host()` exige `nhopkg`, `zstd`, `tar`, `sha256sum` y
-    `wget` o `curl`. `nhopkg_host_conf_prepare()` respeta `NB_NHOPKG_CONF`
-    y añade `NHOPKG_CONF_OVERRIDES` en una copia temporal. No se antepone
+    `wget` o `curl`.      `nhopkg_host_conf_prepare()` respeta `NB_NHOPKG_CONF`,
+     aplica el fragmento por libc (`nhopkg-host-$LIBC.conf`) y añade
+     `NHOPKG_CONF_OVERRIDES` en una copia temporal. No se antepone
     el PATH privado de BusyBox. El nhopkg final se instala como paquete en
     `core` (`-RS nhopkg --no-check-deps`).
   - **Modo build** (`HOST_NHOPKG=0`): `nhopkg_build()` genera un único
@@ -205,10 +206,13 @@ compila estáticos.
    - `nhopkg_build()` retorna sin hacer nada.
    - `nhopkg_preflight_host()` valida `nhopkg`, `zstd`, `tar`, `sha256sum` y
      `wget` o `curl` (nhopkg llama `zstd` desnudo; **no es applet de BusyBox**).
-   - `nhopkg_host_conf_prepare()` usa `NB_NHOPKG_CONF` (o `NHOPKG_CONF`) y,
-     si hay `NHOPKG_CONF_OVERRIDES`, los agrega a una copia temporal de la
-     conf del live para no modificarla. `NHOPKG_GETTEXT` se exporta según el
-     config.
+   - `nhopkg_host_conf_prepare()` usa `NB_NHOPKG_CONF` (o `NHOPKG_CONF`) y
+     aplica siempre el fragmento de la libc activa
+     (`bootstrap/nhopkg-host/nhopkg-host-$LIBC.conf`) más
+     `NHOPKG_CONF_OVERRIDES`, todo en una copia temporal: la conf del live no
+     se modifica. Orden: conf del live → fragmento libc → overrides. Si el
+     repo resultante no corresponde a `LIBC` (por ejemplo musl sin
+     `x86_64-musl`), aborta. `NHOPKG_GETTEXT` se exporta según el config.
    - No se antepone PATH privado de BusyBox (`NHOPKG_USE_BUSYBOX=no`).
    - El nhopkg final del target se instala como paquete
      (`-RS nhopkg --no-check-deps`) tras los packs base.

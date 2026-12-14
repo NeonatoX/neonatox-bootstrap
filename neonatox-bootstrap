@@ -53,6 +53,8 @@ Comandos:
   kde             Instalar escritorio KDE sobre core existente
   gnome           Instalar escritorio GNOME sobre core existente
   xfce            Instalar escritorio XFCE sobre core existente
+  labwc           Instalar escritorio labwc (wayland) sobre core existente
+  firmware        Instala firmware de linux
   user            Crear usuario del sistema (user --help para opciones)
   grub            Instalar GRUB en dispositivo detectado (grub --help para opciones)
   chroot          Entrar en chroot interactivo en $LFS
@@ -371,37 +373,82 @@ nhopkg_preflight_host() {
     [[ "$missing" == "0" ]] || exit 1
 }
 
-# Config del host: NB_NHOPKG_CONF o NHOPKG_CONF del entorno/config. Si hay
-# overrides, se copia a un temporal y se le agrega el bloque para no tocar
-# la conf del live. Se limpia en cleanup_all().
+# Ruta del fragmento de conf que depende de la libc ($LIBC). Vive en el
+# datadir (bootstrap/nhopkg-host/) y fija repos y NHOHOLD del target.
+nhopkg_host_libc_fragment() {
+    local frag="$NB_INSTALLED_DATADIR/nhopkg-host/nhopkg-host-$LIBC.conf"
+    if [[ ! -r "$frag" ]]; then
+        echo "Error: falta el fragmento de conf de nhopkg para libc '$LIBC': $frag" >&2
+        exit 1
+    fi
+    printf '%s\n' "$frag"
+}
+
+# Aborta si el repo de la conf preparada no corresponde a $LIBC. Evita
+# descargar paquetes glibc en un sistema musl (y al revés).
+nhopkg_host_check_repo() {
+    local conf="$1" repo
+    repo=$(sed -n 's/^export NHOPKG_REPO_CORE="\(.*\)"$/\1/p' "$conf" | tail -n 1)
+    if [[ "$LIBC" == "musl" ]]; then
+        [[ "$repo" == *x86_64-musl* ]] || {
+            echo "Error: con LIBC=musl, NHOPKG_REPO_CORE debe apuntar al repo musl (actual: '${repo:-vacío}')." >&2
+            echo "       Revise el fragmento nhopkg-host-musl.conf y NHOPKG_CONF_OVERRIDES." >&2
+            exit 1
+        }
+    else
+        [[ "$repo" == */x86_64/* ]] || {
+            echo "Error: con LIBC=$LIBC, NHOPKG_REPO_CORE debe apuntar al repo glibc (actual: '${repo:-vacío}')." >&2
+            echo "       Revise el fragmento nhopkg-host-glibc.conf y NHOPKG_CONF_OVERRIDES." >&2
+            exit 1
+        }
+    fi
+}
+
+# Config del host: conf del live + fragmento por libc + overrides, todo en una
+# copia temporal. La conf del live nunca se modifica y la copia se limpia en
+# cleanup_all().
 nhopkg_host_conf_prepare() {
     # El nhopkg del live usa sus propias libs: no heredar rutas de un build
     # previo apuntando a otro $LFS.
     unset NHOPKG_LIB NHOPKG_UDEP_LIB NHOPKG_DOWNLOAD_LIB NHOPKG_CRYPTO_LIB
     local src="${NB_NHOPKG_CONF:-${NHOPKG_CONF:-}}"
-    if [[ -z "$src" && -n "${NHOPKG_CONF_OVERRIDES:-}" ]]; then
+    if [[ -z "$src" && -r /etc/nhopkg/nhopkg.conf ]]; then
         src="/etc/nhopkg/nhopkg.conf"
     fi
+
+    local frag
+    frag=$(nhopkg_host_libc_fragment)
+    NHOPKG_HOST_TMP_CONF="${TMPDIR:-/tmp}/neonatox-bootstrap-nhopkg.conf.$$"
+    : > "$NHOPKG_HOST_TMP_CONF"
     if [[ -n "$src" ]]; then
         [[ -r "$src" ]] || {
             echo "Error: no se puede leer la conf de nhopkg: $src" >&2
             exit 1
         }
-        if [[ -n "${NHOPKG_CONF_OVERRIDES:-}" ]]; then
-            NHOPKG_HOST_TMP_CONF="${TMPDIR:-/tmp}/neonatox-bootstrap-nhopkg.conf.$$"
-            cp "$src" "$NHOPKG_HOST_TMP_CONF"
-            {
-                echo "# BEGIN neonatox-bootstrap overrides"
-                printf '%s\n' "$NHOPKG_CONF_OVERRIDES"
-                echo "# END neonatox-bootstrap overrides"
-            } >> "$NHOPKG_HOST_TMP_CONF"
-            export NHOPKG_CONF="$NHOPKG_HOST_TMP_CONF"
-        else
-            export NHOPKG_CONF="$src"
-        fi
+        cp "$src" "$NHOPKG_HOST_TMP_CONF"
     else
-        unset NHOPKG_CONF
+        echo "  [aviso] no hay conf de nhopkg legible; se usa solo el fragmento $LIBC" >&2
     fi
+
+    # El fragmento va después de la conf del live: sus repos ganan sobre los
+    # glibc que traiga la conf del live.
+    {
+        echo "# BEGIN neonatox-bootstrap libc ($LIBC)"
+        cat "$frag"
+        echo "# END neonatox-bootstrap libc ($LIBC)"
+    } >> "$NHOPKG_HOST_TMP_CONF"
+
+    # Comprobar antes de los overrides: si el usuario los cambia, decide él.
+    nhopkg_host_check_repo "$NHOPKG_HOST_TMP_CONF"
+
+    if [[ -n "${NHOPKG_CONF_OVERRIDES:-}" ]]; then
+        {
+            echo "# BEGIN neonatox-bootstrap overrides"
+            printf '%s\n' "$NHOPKG_CONF_OVERRIDES"
+            echo "# END neonatox-bootstrap overrides"
+        } >> "$NHOPKG_HOST_TMP_CONF"
+    fi
+    export NHOPKG_CONF="$NHOPKG_HOST_TMP_CONF"
 
     if [[ "${NHOPKG_USE_BUSYBOX:-no}" == "yes" ]]; then
         [[ -n "${NB_NHOPKG_BB_DIR:-}" ]] && export NHOPKG_BB_DIR="$NB_NHOPKG_BB_DIR"
@@ -573,6 +620,8 @@ detect_efi() {
 ##################################################
 create_sysroot() {
     echo "=== Creando jerarquía de directorios del sysroot ($LIBC) ==="
+    
+    # nhopkg --root "$LFS" -Ri ./bootstrap/data/nfilesystem.srcnho
 
     mkdir -p "${LFS}/usr/"{bin,lib}
     ln -sfn usr/lib "${LFS}/lib64"
@@ -743,7 +792,7 @@ EOF
 }
 
 ##################################################
-#  Install base system —  01-base-neonatox.sh
+#  Install base system — from 01-base-neonatox.sh
 ##################################################
 install_core() {
 	section="Core"
@@ -828,11 +877,20 @@ EOF
 
     nhopkg --root "$LFS" -U
     nhopkg --root "$LFS" -RS $(awk 'NF && !/^#/' "$PACKS_DIR/base") $(awk 'NF && !/^#/' "$PACKS_DIR/base-extra")
+
+    # Paquetes específicos de libc (base es común)
+    if [[ "$LIBC" == "musl" ]]; then
+        nhopkg --root "$LFS" -RS $(awk 'NF && !/^#/' "$PACKS_DIR/libc-musl")
+    else
+        nhopkg --root "$LFS" -RS $(awk 'NF && !/^#/' "$PACKS_DIR/libc-glibc")
+    fi
+
     # En modo host no hay árbol DESTDIR: el nhopkg final del sistema va como
     # paquete (solo si un run anterior no dejó ya un binario en $LFS).
     if [[ "$HOST_NHOPKG" == "1" && ! -x "$LFS/usr/bin/nhopkg" ]]; then
         nhopkg --root "$LFS" -RS nhopkg --no-check-deps
     fi
+
     # More common linux firmware files
     # nhopkg --root "$LFS" -RS $(awk 'NF && !/^#/' "$PACKS_DIR/linux-firmware")
     nhopkg --root "$LFS" -RS grub --no-check-deps
@@ -922,6 +980,34 @@ install_xfce() {
     #Instalar paquetes de la seccion y remover innecesarios
     nhopkg --root "$LFS" -RS $(awk 'NF && !/^#/' "$PACKS_DIR/xfce") $(awk 'NF && !/^#/' "$PACKS_DIR/xfce-extra")
     nhopkg --root "$LFS" -Rr qt6 > /dev/null 2>&1
+}
+
+##################################################
+#  labwc
+##################################################
+
+install_labwc() {
+    # Asegurar dependencias (core + desktop-common se saltan si ya instalados)
+    core_instalado || install_core
+    install_desktop_common
+    nhopkg_prepare
+    
+    section="labwc"
+    
+    nhopkg --root "$LFS" -RS $(awk 'NF && !/^#/' "$PACKS_DIR/labwc")
+}
+
+##################################################
+#  Linux firmware
+##################################################
+
+install_firmware() {
+    core_instalado || install_core
+    nhopkg_prepare
+
+    section="firmware"
+
+    nhopkg --root "$LFS" -RS $(awk 'NF && !/^#/' "$PACKS_DIR/linux-firmware")
 }
 
 ##################################################
@@ -1090,12 +1176,14 @@ EOF
 #  Main
 ##################################################
 case "$MODE" in
-    core)   install_core ;;
-    sysroot) cmd_sysroot ;;
-    kde)    install_kde ;;
-    gnome)  install_gnome ;;
-    xfce)   install_xfce ;;
-    user)   cmd_user "$@" ;;
-    grub)   cmd_grub "$@" ;;
-    chroot) do_chroot ;;
+    core)     install_core ;;
+    sysroot)  cmd_sysroot ;;
+    kde)      install_kde ;;
+    gnome)    install_gnome ;;
+    xfce)     install_xfce ;;
+    labwc)    install_labwc ;;
+    firmware) install_firmware ;;
+    user)     cmd_user "$@" ;;
+    grub)     cmd_grub "$@" ;;
+    chroot)   do_chroot ;;
 esac

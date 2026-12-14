@@ -45,3 +45,4 @@ configure_file(
 
 install_subdir('bootstrap/data', install_dir: nb_datadir)
 install_subdir('bootstrap/packs', install_dir: nb_datadir)
+install_subdir('bootstrap/nhopkg-host', install_dir: nb_datadir)
